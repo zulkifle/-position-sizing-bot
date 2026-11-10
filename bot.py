@@ -4,7 +4,10 @@ Position Sizing Calculator Telegram Bot
 Fast & lightweight — Railway deployment ready
 """
 
+import asyncio
+import html
 import os
+import signal
 import re
 import math
 import logging
@@ -534,11 +537,29 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "*STAR options:*\n"
         "Star rating: `STAR=1` to `STAR=5`\n"
         "Or R-value: `STAR=1` (1R), `STAR=0.75` (0.75R), `STAR=0.5` (0.5R), etc.\n\n"
-        "Get instant position size calculation! ⚡\n\n"
-        "🌴 `/fcpo` — FCPO morning brief now (auto Mon-Fri 9:45am)\n"
-        "`/chatid` — show this chat's ID",
+        "Get instant position size calculation! ⚡"
+        + ("\n\n🌴 `/fcpo` — FCPO morning brief now (auto Mon-Fri 9:45am)\n"
+           "`/chatid` — show this chat's ID" if not fcpo_bot_token() else ""),
         parse_mode="Markdown"
     )
+
+
+async def fcpo_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Help for the separate FCPO Brief bot; also answers any plain text"""
+    await update.message.reply_text(
+        "🌴 *FCPO Brief Bot*\n\n"
+        "Analisis FCPO dihantar automatik Isnin-Jumaat, "
+        f"{os.getenv('FCPO_BRIEF_TIME', '09:45')} pagi (sebelum buka 10:30).\n\n"
+        "`/fcpo` — analisis sekarang\n"
+        "`/chatid` — tunjuk chat ID",
+        parse_mode="Markdown"
+    )
+
+
+def fcpo_bot_token() -> str | None:
+    """FCPO_BOT_TOKEN: a second BotFather token so the brief gets its own Telegram chat.
+    Unset = the brief runs on the main (position sizing) bot."""
+    return os.getenv('FCPO_BOT_TOKEN', '').strip() or None
 
 
 def brief_chat_id() -> int | None:
@@ -549,11 +570,12 @@ def brief_chat_id() -> int | None:
 
 async def send_fcpo_brief(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
     try:
-        brief = await build_brief()
+        messages = await build_brief()
     except Exception as e:
         logger.exception("FCPO brief failed")
-        brief = f"❌ FCPO brief gagal: {e}"
-    await context.bot.send_message(chat_id, brief, parse_mode=ParseMode.HTML)
+        messages = [f"❌ FCPO brief gagal: {html.escape(str(e))}"]
+    for message in messages:
+        await context.bot.send_message(chat_id, message, parse_mode=ParseMode.HTML)
 
 
 async def fcpo_daily_job(context: ContextTypes.DEFAULT_TYPE):
@@ -573,7 +595,7 @@ async def fcpo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if update.effective_chat.id != allowed:
         return
-    await update.message.reply_text("⏳ Sedang sediakan FCPO brief...")
+    await update.message.reply_text("⏳ Sedang sediakan analisis FCPO (1-3 minit)...")
     await send_fcpo_brief(context, allowed)
 
 
@@ -602,28 +624,82 @@ def schedule_fcpo_brief(app: Application):
     logger.info(f"FCPO brief scheduled Mon-Fri {hh:02d}:{mm:02d} MYT → chat {chat_id}")
 
 
+def add_fcpo_handlers(app: Application):
+    """/fcpo, /chatid and the Mon-Fri brief"""
+    app.add_handler(CommandHandler("fcpo", fcpo_command))
+    app.add_handler(CommandHandler("chatid", chatid_command))
+    schedule_fcpo_brief(app)
+
+
+def build_apps(token: str, fcpo_token: str | None) -> list[Application]:
+    """Main bot = position sizing. With fcpo_token, the FCPO brief runs as a second bot in the
+    same process (its own Telegram chat); without it, the brief lives on the main bot."""
+    main_app = Application.builder().token(token).build()
+    if not fcpo_token:
+        add_fcpo_handlers(main_app)  # specific commands before the catch-all help
+    main_app.add_handler(MessageHandler(filters.COMMAND, start))
+    main_app.add_handler(MessageHandler(filters.TEXT, calculate_position))
+    apps = [main_app]
+
+    if fcpo_token:
+        fcpo_app = Application.builder().token(fcpo_token).build()
+        add_fcpo_handlers(fcpo_app)
+        fcpo_app.add_handler(MessageHandler(filters.COMMAND | filters.TEXT, fcpo_start))
+        apps.append(fcpo_app)
+    return apps
+
+
+async def run_polling_apps(apps: list[Application]):
+    """Poll several bots in one event loop (Application.run_polling handles only one)."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError):  # Windows: Ctrl+C raises KeyboardInterrupt
+            pass
+
+    started = []
+    try:
+        for app in apps:
+            await app.initialize()
+            await app.start()  # also starts the job queue
+            started.append(app)
+            # drop_pending_updates also clears any old webhook left from Railway
+            await app.updater.start_polling(drop_pending_updates=True)
+        logger.info(f"Polling {len(apps)} bot(s)")
+        await stop.wait()
+    finally:
+        for app in reversed(started):
+            if app.updater.running:
+                await app.updater.stop()
+            await app.stop()
+            await app.shutdown()
+
+
 def main():
-    """Start the bot"""
+    """Start the bot(s)"""
     token = os.getenv('TELEGRAM_BOT_TOKEN')
 
     if not token:
         raise ValueError("TELEGRAM_BOT_TOKEN not set in environment")
 
-    # Create application
-    app = Application.builder().token(token).build()
-
-    # Add handlers — specific commands before the catch-all /start help
-    app.add_handler(CommandHandler("fcpo", fcpo_command))
-    app.add_handler(CommandHandler("chatid", chatid_command))
-    app.add_handler(MessageHandler(filters.COMMAND, start))
-    app.add_handler(MessageHandler(filters.TEXT, calculate_position))
-
-    schedule_fcpo_brief(app)
+    fcpo_token = fcpo_bot_token()
+    if fcpo_token == token:
+        raise ValueError("FCPO_BOT_TOKEN must be a different bot from TELEGRAM_BOT_TOKEN")
 
     # BOT_MODE=polling (default): outbound-only, no public URL/port needed
-    # BOT_MODE=webhook: Railway-style, needs RAILWAY_PUBLIC_DOMAIN
+    # BOT_MODE=webhook: Railway-style, needs RAILWAY_PUBLIC_DOMAIN (single bot only)
     mode = os.getenv('BOT_MODE', 'polling').lower()
+    if mode == 'webhook' and fcpo_token:
+        logger.warning("Webhook mode supports one bot — FCPO_BOT_TOKEN ignored, brief stays on the main bot")
+        fcpo_token = None
+
+    apps = build_apps(token, fcpo_token)
+    logger.info("FCPO brief on " + ("a separate bot (FCPO_BOT_TOKEN)" if fcpo_token else "the main bot"))
+
     if mode == 'webhook':
+        app = apps[0]
         port = int(os.getenv('PORT', 8080))
         app.run_webhook(
             listen='0.0.0.0',
@@ -632,8 +708,10 @@ def main():
             webhook_url=f"{os.getenv('RAILWAY_PUBLIC_DOMAIN', 'localhost')}/{token}"
         )
     else:
-        # drop_pending_updates also clears any old webhook left from Railway
-        app.run_polling(drop_pending_updates=True)
+        try:
+            asyncio.run(run_polling_apps(apps))
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == '__main__':

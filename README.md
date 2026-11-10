@@ -69,17 +69,20 @@ Pre-open sentiment for Bursa Malaysia crude palm oil futures, sent before the 10
 
 - **Scorecard (rule-based):** FCPO trend (latest 3rd-month settlement vs the ~10-day average from MPOC), CBOT soyoil (±0.3%), Brent (±0.5%), USD/MYR (±0.15%, weaker ringgit = +1), all from MPOC + Yahoo Finance. Claude adds Dalian and export scores from the news.
 - **Bias:** total ≥ +2 = 🟢 BULLISH, ≤ −2 = 🔴 BEARISH, otherwise 🟡 NEUTRAL.
-- **Narrative (Claude + web search):** yesterday's close, overnight markets, fundamentals (exports, MPOB, Indonesia), levels, today's events.
+- **Analysis (Claude + web search), hedge-fund style, short (~2,200-2,800 chars, always one Telegram message):** view POSITIF / NEUTRAL / NEGATIF (vs the scorecard bias), Dec/Jan settlements, overnight, key fundamentals, catalyst/risk, valuation, technicals, bull/base/bear ranges, plan levels (accumulation, breakout, invalidation), thesis, sources. Key figures carry a source tag; estimates start with "Andaian:". Takes ~1-3 minutes.
 - Without `ANTHROPIC_API_KEY`, the brief still sends the scorecard only.
 
 | Env var | Purpose |
 |---|---|
+| `FCPO_BOT_TOKEN` | Optional second BotFather token: the brief gets its own Telegram bot/chat, run by the same service. Unset = brief on the main bot |
 | `ANTHROPIC_API_KEY` | Claude API key (K8s: secret `customsupp-secret`, key `anthropic-api-key`) |
 | `FCPO_BRIEF_CHAT_ID` | Chat that receives the brief — send `/chatid` to the bot to get it |
 | `FCPO_BRIEF_TIME` | `HH:MM` MYT, default `09:45` |
 | `FCPO_BRIEF_MODEL` | default `claude-opus-5-5` |
 
 Commands: `/fcpo` (brief now — only in the configured chat), `/chatid`.
+
+**Separate chat for the brief:** set `FCPO_BOT_TOKEN` (K8s: `customsupp-secret`, key `fcpo-bot-token`). One pod then polls both bots: the main bot does position sizing only, the FCPO Brief bot does `/fcpo`, `/chatid` and the morning brief. Polling mode only.
 Test locally without Telegram: `python fcpo_brief.py`.
 
 ## Quick Deploy (Railway.app) — 5 Minit
