@@ -47,6 +47,16 @@ BEAR_THRESHOLD = -2
 MESSAGE_LIMIT = 4000  # Telegram caps a message at 4,096 chars; the brief must fit in one
 SEARCH_LIMIT = 10  # web searches per brief; the "FCPO narrative" log line shows how many were used
 
+# Zul's mandatory trading SOP (1 contract, RM25 per tick). Shown under every brief and by /sop.
+# Override with env vars when the capital changes.
+FCPO_TICK_VALUE = 25  # RM per tick per contract (fixed by Bursa)
+SOP_MAX_LOSS_TRADE = int(os.getenv("FCPO_SOP_MAX_LOSS_TRADE", "250"))    # RM per entry
+SOP_MAX_LOSS_MONTH = int(os.getenv("FCPO_SOP_MAX_LOSS_MONTH", "1000"))   # RM per calendar month
+SOP_RR = float(os.getenv("FCPO_SOP_RR", "2.85"))
+SOP_CONSERVATIVE_LOSS = int(os.getenv("FCPO_SOP_CONSERVATIVE_LOSS", "200"))  # RM, the smaller profile
+SOP_DAILY_MAX_SL = int(os.getenv("FCPO_SOP_DAILY_MAX_SL", "2"))  # consecutive stop-outs → done for the day
+SOP_BE_RR = (1.5, 2.0)  # at this profit (in R) move the stop to breakeven + 1 tick
+
 DAYS_MS = ["Isnin", "Selasa", "Rabu", "Khamis", "Jumaat", "Sabtu", "Ahad"]
 MONTHS_MS = ["Jan", "Feb", "Mac", "Apr", "Mei", "Jun", "Jul", "Ogos", "Sep", "Okt", "Nov", "Dis"]
 
@@ -252,6 +262,58 @@ def score_icon(score: int | None) -> str:
     return {1: "+1", 0: " 0", -1: "-1"}.get(score, "n/a")
 
 
+def sop_numbers() -> tuple[int, int, int]:
+    """(stop ticks, target ticks, target RM) from the SOP settings."""
+    stop_ticks = SOP_MAX_LOSS_TRADE // FCPO_TICK_VALUE
+    target_ticks = int(stop_ticks * SOP_RR)
+    return stop_ticks, target_ticks, target_ticks * FCPO_TICK_VALUE
+
+
+def sop_short() -> str:
+    """One-line SOP reminder for the bottom of every brief (Telegram HTML)."""
+    stop, target, _ = sop_numbers()
+    be_from, be_to = (int(stop * r) for r in SOP_BE_RR)
+    return (f"📋 <b>SOP wajib</b>: max rugi RM{SOP_MAX_LOSS_TRADE:,}/trade (SL {stop} tick) · "
+            f"SL tak muat → SKIP · +{be_from}-{be_to} tick → SL ke BE+1 · TP ~{target} tick · "
+            f"{SOP_DAILY_MAX_SL} SL berturut → STOP hari ni · rugi RM{SOP_MAX_LOSS_MONTH:,} sebulan → STOP · /sop")
+
+
+def sop_full() -> str:
+    """Full SOP for /sop (Telegram HTML)."""
+    stop, target, target_rm = sop_numbers()
+    be_from, be_to = (int(stop * r) for r in SOP_BE_RR)
+    cons_stop = SOP_CONSERVATIVE_LOSS // FCPO_TICK_VALUE
+    daily_max = SOP_DAILY_MAX_SL * SOP_MAX_LOSS_TRADE
+
+    def tp(stop_ticks: int, rr: int) -> str:
+        return f"{stop_ticks * rr} tick (RM{stop_ticks * rr * FCPO_TICK_VALUE:,})"
+
+    return "\n".join([
+        f"📋 <b>SOP WAJIB FCPO</b> (1 contract = RM{FCPO_TICK_VALUE}/tick)",
+        "",
+        "<b>Risiko</b>",
+        f"1. Max rugi satu trade: <b>RM{SOP_MAX_LOSS_TRADE:,}</b> = SL {stop} tick. Jangan naikkan.",
+        f"2. SL yang betul tak muat dalam {stop} tick → <b>SKIP</b> trade tu.",
+        f"3. Baru start atau lepas kalah berturut: guna profil Konservatif RM{SOP_CONSERVATIVE_LOSS:,} "
+        f"(SL {cons_stop} tick).",
+        "",
+        "<b>Urus trade</b>",
+        f"4. Untung +{be_from} hingga +{be_to} tick (1:{SOP_BE_RR[0]:g} - 1:{SOP_BE_RR[1]:g}) → alih SL ke "
+        "<b>breakeven +1 tick</b>. Check caj broker: kalau caj pergi-balik lebih RM25, guna +2 tick.",
+        f"5. Target: ~{target} tick (≈RM{target_rm:,}), RR {SOP_RR:g} dari kelas.",
+        "   Partial close perlu 2 contract ke atas. Dengan 1 contract, guna BE + trailing sahaja.",
+        "",
+        "<b>Had kerugian</b>",
+        f"6. {SOP_DAILY_MAX_SL} kali SL berturut dalam sehari (≈RM{daily_max:,}) → <b>STOP</b> trading hari tu.",
+        f"7. Max rugi sebulan: <b>RM{SOP_MAX_LOSS_MONTH:,}</b>. Sampai → <b>STOP</b> trading bulan tu, "
+        "review journal, sambung bulan depan.",
+        "",
+        "<b>Profil risiko</b> (SL · TP 1:2 · TP 1:3)",
+        f"Konservatif RM{SOP_CONSERVATIVE_LOSS:,}: {cons_stop} tick · {tp(cons_stop, 2)} · {tp(cons_stop, 3)}",
+        f"Seimbang RM{SOP_MAX_LOSS_TRADE:,} (SOP): {stop} tick · {tp(stop, 2)} · {tp(stop, 3)}",
+    ])
+
+
 def fit_one_message(header: str, sections: list[str], footer: list[str],
                     limit: int = MESSAGE_LIMIT) -> str:
     """Join header + narrative sections + footer into one Telegram message.
@@ -308,6 +370,7 @@ async def build_brief(now: datetime | None = None) -> list[str]:
     footer = []
     if data.errors:
         footer.append("⚠️ " + html.escape("; ".join(data.errors))[:300])
+    footer.append(sop_short())
     footer.append("<i>Komentar pasaran umum, bukan nasihat pelaburan.</i>")
 
     return [fit_one_message("\n".join(header), sections, footer)]

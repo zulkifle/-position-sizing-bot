@@ -31,7 +31,7 @@ spec:
     spec:
       containers:
       - name: customsupp
-        image: localhost:30445/customsupp:1.4
+        image: localhost:30445/customsupp:1.5
         imagePullPolicy: Always
         env:
         - name: TELEGRAM_BOT_TOKEN
@@ -60,7 +60,7 @@ spec:
         - name: FCPO_BRIEF_TIME
           value: "09:45"       # MYT, before the 10:30 FCPO open
         - name: FCPO_BRIEF_MODEL
-          value: "claude-opus-5-5"
+          value: "claude-sonnet-5-5"
         - name: TZ
           value: "Asia/Kuala_Lumpur"
         resources:

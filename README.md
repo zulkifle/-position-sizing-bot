@@ -71,6 +71,7 @@ Pre-open sentiment for Bursa Malaysia crude palm oil futures, sent before the 10
 - **Bias:** total ≥ +2 = 🟢 BULLISH, ≤ −2 = 🔴 BEARISH, otherwise 🟡 NEUTRAL.
 - **Analysis (Claude + web search), hedge-fund style, short (~2,200-2,800 chars, always one Telegram message):** view POSITIF / NEUTRAL / NEGATIF (vs the scorecard bias), Dec/Jan settlements, overnight, key fundamentals, catalyst/risk, valuation, technicals, bull/base/bear ranges, plan levels (accumulation, breakout, invalidation), thesis, sources. Key figures carry a source tag; estimates start with "Andaian:". Takes ~1-3 minutes.
 - Without `ANTHROPIC_API_KEY`, the brief still sends the scorecard only.
+- **Trading SOP:** every brief ends with a one-line reminder of Zul's mandatory rules (max loss RM250 per trade = 10-tick stop at RM25/tick, skip if the right stop doesn't fit, at +15-20 ticks move the stop to breakeven +1 tick, target ~28 ticks at RR 2.85, 2 stop-outs in a row → done for the day, RM1,000 monthly loss → stop for the month). `/sop` shows the full list plus the Conservative (RM200 / 8 ticks) and Balanced (RM250 / 10 ticks) profiles with 1:2 and 1:3 targets.
 
 | Env var | Purpose |
 |---|---|
@@ -79,8 +80,13 @@ Pre-open sentiment for Bursa Malaysia crude palm oil futures, sent before the 10
 | `FCPO_BRIEF_CHAT_ID` | Chat that receives the brief — send `/chatid` to the bot to get it |
 | `FCPO_BRIEF_TIME` | `HH:MM` MYT, default `09:45` |
 | `FCPO_BRIEF_MODEL` | default `claude-opus-5-5` |
+| `FCPO_SOP_MAX_LOSS_TRADE` | SOP max loss per trade in RM, default `250` (stop ticks = this ÷ RM25) |
+| `FCPO_SOP_MAX_LOSS_MONTH` | SOP monthly loss limit in RM, default `1000` |
+| `FCPO_SOP_RR` | SOP risk:reward for the target, default `2.85` |
+| `FCPO_SOP_CONSERVATIVE_LOSS` | SOP Conservative profile in RM, default `200` |
+| `FCPO_SOP_DAILY_MAX_SL` | SOP consecutive stop-outs that end the day, default `2` |
 
-Commands: `/fcpo` (brief now — only in the configured chat), `/chatid`.
+Commands: `/fcpo` (brief now — only in the configured chat), `/sop` (trading SOP), `/chatid`.
 
 **Separate chat for the brief:** set `FCPO_BOT_TOKEN` (K8s: `customsupp-secret`, key `fcpo-bot-token`). One pod then polls both bots: the main bot does position sizing only, the FCPO Brief bot does `/fcpo`, `/chatid` and the morning brief. Polling mode only.
 Test locally without Telegram: `python fcpo_brief.py`.
