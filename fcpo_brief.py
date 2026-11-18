@@ -56,6 +56,7 @@ SOP_RR = float(os.getenv("FCPO_SOP_RR", "2.85"))
 SOP_CONSERVATIVE_LOSS = int(os.getenv("FCPO_SOP_CONSERVATIVE_LOSS", "200"))  # RM, the smaller profile
 SOP_DAILY_MAX_SL = int(os.getenv("FCPO_SOP_DAILY_MAX_SL", "2"))  # consecutive stop-outs → done for the day
 SOP_BE_RR = (1.5, 2.0)  # at this profit (in R) move the stop to breakeven + 1 tick
+SOP_MIN_RR = float(os.getenv("FCPO_SOP_MIN_RR", "2"))  # last TP (last high / res / sup) below this → skip
 
 DAYS_MS = ["Isnin", "Selasa", "Rabu", "Khamis", "Jumaat", "Sabtu", "Ahad"]
 MONTHS_MS = ["Jan", "Feb", "Mac", "Apr", "Mei", "Jun", "Jul", "Ogos", "Sep", "Okt", "Nov", "Dis"]
@@ -274,7 +275,8 @@ def sop_short() -> str:
     stop, target, _ = sop_numbers()
     be_from, be_to = (int(stop * r) for r in SOP_BE_RR)
     return (f"📋 <b>SOP wajib</b>: max rugi RM{SOP_MAX_LOSS_TRADE:,}/trade (SL {stop} tick) · "
-            f"SL tak muat → SKIP · +{be_from}-{be_to} tick → SL ke BE+1 · TP ~{target} tick · "
+            f"SL tak muat → SKIP · last TP &lt; 1:{SOP_MIN_RR:g} → SKIP · "
+            f"+{be_from}-{be_to} tick → SL ke BE+1 · TP ~{target} tick · "
             f"{SOP_DAILY_MAX_SL} SL berturut → STOP hari ni · rugi RM{SOP_MAX_LOSS_MONTH:,} sebulan → STOP · /sop")
 
 
@@ -285,32 +287,82 @@ def sop_full() -> str:
     cons_stop = SOP_CONSERVATIVE_LOSS // FCPO_TICK_VALUE
     daily_max = SOP_DAILY_MAX_SL * SOP_MAX_LOSS_TRADE
 
-    def tp(stop_ticks: int, rr: int) -> str:
-        return f"{stop_ticks * rr} tick (RM{stop_ticks * rr * FCPO_TICK_VALUE:,})"
+    def row(label: str, stop_ticks: int) -> str:
+        cells = [f"{stop_ticks * rr:>2} RM{stop_ticks * rr * FCPO_TICK_VALUE}" for rr in (2, 3)]
+        return f"{label:<7}{stop_ticks:>3}   {cells[0]}   {cells[1]}"
 
     return "\n".join([
-        f"📋 <b>SOP WAJIB FCPO</b> (1 contract = RM{FCPO_TICK_VALUE}/tick)",
+        "📋 <b>SOP WAJIB FCPO</b>",
+        f"<i>1 contract = RM{FCPO_TICK_VALUE}/tick</i>",
+        DIVIDER,
         "",
-        "<b>Risiko</b>",
-        f"1. Max rugi satu trade: <b>RM{SOP_MAX_LOSS_TRADE:,}</b> = SL {stop} tick. Jangan naikkan.",
-        f"2. SL yang betul tak muat dalam {stop} tick → <b>SKIP</b> trade tu.",
-        f"3. Baru start atau lepas kalah berturut: guna profil Konservatif RM{SOP_CONSERVATIVE_LOSS:,} "
-        f"(SL {cons_stop} tick).",
+        "🛡 <b>RISIKO</b>",
+        f"1️⃣ Max rugi / trade: <b>RM{SOP_MAX_LOSS_TRADE:,}</b> (SL {stop} tick) — jangan naikkan",
+        f"2️⃣ SL tak muat {stop} tick → <b>SKIP</b>",
+        f"3️⃣ Baru start / lepas kalah berturut → Konservatif RM{SOP_CONSERVATIVE_LOSS:,} (SL {cons_stop} tick)",
         "",
-        "<b>Urus trade</b>",
-        f"4. Untung +{be_from} hingga +{be_to} tick (1:{SOP_BE_RR[0]:g} - 1:{SOP_BE_RR[1]:g}) → alih SL ke "
-        "<b>breakeven +1 tick</b>. Check caj broker: kalau caj pergi-balik lebih RM25, guna +2 tick.",
-        f"5. Target: ~{target} tick (≈RM{target_rm:,}), RR {SOP_RR:g} dari kelas.",
-        "   Partial close perlu 2 contract ke atas. Dengan 1 contract, guna BE + trailing sahaja.",
+        "🎯 <b>URUS TRADE</b>",
+        f"4️⃣ Untung +{be_from}–{be_to} tick (1:{SOP_BE_RR[0]:g}–1:{SOP_BE_RR[1]:g}) → SL ke <b>BE +1 tick</b>",
+        "      <i>caj broker pergi-balik &gt; RM25 → guna +2 tick</i>",
+        f"5️⃣ Target ~{target} tick (≈RM{target_rm:,}) · RR {SOP_RR:g}",
+        "      <i>1 contract = BE + trailing sahaja (partial close perlu ≥2)</i>",
         "",
-        "<b>Had kerugian</b>",
-        f"6. {SOP_DAILY_MAX_SL} kali SL berturut dalam sehari (≈RM{daily_max:,}) → <b>STOP</b> trading hari tu.",
-        f"7. Max rugi sebulan: <b>RM{SOP_MAX_LOSS_MONTH:,}</b>. Sampai → <b>STOP</b> trading bulan tu, "
-        "review journal, sambung bulan depan.",
+        "⛔ <b>HAD KERUGIAN</b>",
+        f"6️⃣ {SOP_DAILY_MAX_SL} SL berturut sehari (≈RM{daily_max:,}) → <b>STOP hari ni</b>",
+        f"7️⃣ Rugi RM{SOP_MAX_LOSS_MONTH:,} sebulan → <b>STOP bulan ni</b>, review journal",
         "",
-        "<b>Profil risiko</b> (SL · TP 1:2 · TP 1:3)",
-        f"Konservatif RM{SOP_CONSERVATIVE_LOSS:,}: {cons_stop} tick · {tp(cons_stop, 2)} · {tp(cons_stop, 3)}",
-        f"Seimbang RM{SOP_MAX_LOSS_TRADE:,} (SOP): {stop} tick · {tp(stop, 2)} · {tp(stop, 3)}",
+        "📊 <b>PROFIL RISIKO</b> <i>(tick · RM)</i>",
+        "<pre>"
+        "Profil  SL   TP 1:2     TP 1:3\n"
+        f"{row(f'RM{SOP_CONSERVATIVE_LOSS}', cons_stop)}\n"
+        f"{row(f'RM{SOP_MAX_LOSS_TRADE}', stop)}"
+        "</pre>",
+        "",
+        sop_setup(stop),
+    ])
+
+
+DIVIDER = "━━━━━━━━━━━━━━━━"
+
+
+def sop_setup(stop_ticks: int) -> str:
+    """Entry setup checklist from Zul's class (SMC + CRT), shown in /sop (Telegram HTML)."""
+    return "\n".join([
+        DIVIDER,
+        "🔍 <b>SETUP ENTRY — SMC + CRT</b>",
+        DIVIDER,
+        "▫️ POI HTF · CRT di PWH / PDH",
+        "▫️ Rujuk: contoh #1 + trade idea #12.5",
+        "▫️ Setup AIE: <i>tunggu modal besar</i>",
+        "",
+        "🧭 <b>CHECKLIST SMC</b> <i>(ikut turutan)</i>",
+        "<i>H4 + H1 → M15 → M5 / M3 / M1</i>",
+        "① POI",
+        "② Swing low 🔄 swing high",
+        "③ MSS → breakout body",
+        "④ Liquidity inducement",
+        "⑤ Range mahal / murah: HH → HL atau LH → LL",
+        "⑥ BOS",
+        "",
+        "💧 <b>INDUCE</b>",
+        "▫️ Liquidity → shadow / body",
+        "▫️ MSS, BOS → <b>body</b> sahaja",
+        "",
+        "❌ <b>SKIP MSS KALAU</b>",
+        "▫️ Jauh sangat nak turun",
+        "▫️ Takde liquidity kat small TF",
+        "",
+        "📍 <b>ZONE &amp; TP</b>",
+        "<pre>"
+        "     Zone           TP\n"
+        "SMC  POI HTF        Last high\n"
+        "CRT  Structure BOS  Last res / sup"
+        "</pre>",
+        "",
+        f"⚠️ SL ikut zone tetap mesti muat <b>{stop_ticks} tick</b> → tak muat <b>SKIP</b>",
+        f"⚠️ Last TP mesti min <b>RR 1:{SOP_MIN_RR:g}</b> (SL {stop_ticks} tick → TP ≥ "
+        f"{int(stop_ticks * SOP_MIN_RR)} tick) → tak sampai <b>SKIP</b>",
+        "📝 Intraday: <b>tutup posisi</b> sebelum market tutup",
     ])
 
 
