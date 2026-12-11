@@ -16,6 +16,7 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
+from fcpo_bias import build_bias_message
 from fcpo_brief import MYT, build_brief, sop_full
 
 # Logging
@@ -539,6 +540,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Or R-value: `STAR=1` (1R), `STAR=0.75` (0.75R), `STAR=0.5` (0.5R), etc.\n\n"
         "Get instant position size calculation! ⚡"
         + ("\n\n🌴 `/fcpo` — FCPO morning brief now (auto Mon-Fri 9:45am)\n"
+           "`/bias` — FCPO MTF bias (D/W/M + PDH/PDL, PWH/PWL, PMH/PML)\n"
            "`/sop` — FCPO trading SOP\n"
            "`/chatid` — show this chat's ID" if not fcpo_bot_token() else ""),
         parse_mode="Markdown"
@@ -552,6 +554,7 @@ async def fcpo_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Analisis FCPO dihantar automatik Isnin-Jumaat, "
         f"{os.getenv('FCPO_BRIEF_TIME', '09:45')} pagi (sebelum buka 10:30).\n\n"
         "`/fcpo` — analisis sekarang\n"
+        "`/bias` — bias MTF (D/W/M) + level PDH/PDL, PWH/PWL, PMH/PML\n"
         "`/sop` — SOP wajib trading FCPO\n"
         "`/chatid` — tunjuk chat ID",
         parse_mode="Markdown"
@@ -601,6 +604,16 @@ async def fcpo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_fcpo_brief(context, allowed)
 
 
+async def bias_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/bias — MTF candle bias + previous period levels (TradingView feed, no API cost, any chat)"""
+    try:
+        message = await build_bias_message()
+    except Exception as e:
+        logger.exception("FCPO bias failed")
+        message = f"❌ Bias MTF gagal: {html.escape(repr(e))}"
+    await update.message.reply_text(message, parse_mode=ParseMode.HTML)
+
+
 async def sop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/sop — Zul's mandatory FCPO trading SOP (no API cost, so any chat)"""
     await update.message.reply_text(sop_full(), parse_mode=ParseMode.HTML)
@@ -634,6 +647,7 @@ def schedule_fcpo_brief(app: Application):
 def add_fcpo_handlers(app: Application):
     """/fcpo, /chatid and the Mon-Fri brief"""
     app.add_handler(CommandHandler("fcpo", fcpo_command))
+    app.add_handler(CommandHandler("bias", bias_command))
     app.add_handler(CommandHandler("sop", sop_command))
     app.add_handler(CommandHandler("chatid", chatid_command))
     schedule_fcpo_brief(app)

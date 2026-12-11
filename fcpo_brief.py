@@ -5,12 +5,14 @@ FCPO Morning Brief — pre-open market sentiment for Bursa Malaysia crude palm o
 Two layers:
 1. Scorecard (rule-based, deterministic): numbers fetched directly from MPOC (FCPO 3rd-month
    settlements) and Yahoo Finance (CBOT soyoil, Brent, USD/MYR). Each factor scores +1/0/-1.
-2. Analysis (Claude + web search): short hedge-fund style FCPO view (~2,200-2,800 chars) —
+2. Analysis (Claude + web search): short hedge-fund style FCPO view (~2,000-2,500 chars) —
    view, overnight, fundamentals, catalyst/risk, valuation, technicals, bull/base/bear ranges,
    plan levels, thesis, sources. Claude also scores Dalian and exports, which have no free price
    feed. Always one Telegram message; if it is too long, the last sections are dropped.
 
-Total score >= +2 → BULLISH, <= -2 → BEARISH, otherwise NEUTRAL.
+Header bias = MTF candle bias from Zul's TradingView indicator (fcpo_bias.py): previous
+Daily / Weekly / Monthly candle + PDH/PDL, PWH/PWL, PMH/PML. The factor scorecard stays as
+"faktor luar" (external sentiment): total >= +2 positive, <= -2 negative, otherwise neutral.
 
 Run standalone to print a brief without Telegram:  python fcpo_brief.py
 """
@@ -24,6 +26,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import httpx
+
+from fcpo_bias import BiasResult, compute_bias, format_bias_block, format_bias_for_prompt, overall_label
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +175,7 @@ def bias_label(total: int) -> str:
 
 SYSTEM_PROMPT = """Act as a professional commodities analyst with the mindset of a hedge fund portfolio manager. Write a short pre-open analysis of Bursa Malaysia crude palm oil futures (FCPO) using the latest verified information. The reader is a Malaysian retail trader who skims it on Telegram before the 10:30am MYT open, to know whether the market looks okay today, the sentiment, and the bullish/bearish bias before he trades.
 
-Length: 2,200-2,800 characters for the whole analysis, never more than 3,000, so it fits in one Telegram message together with the scorecard. Each section is 1-3 short lines: the key number plus a brief explanation of why it matters for price. No filler and no background he already knows. Cut detail before you cut a section.
+Length: 2,000-2,500 characters for the whole analysis, never more than 2,700, so it fits in one Telegram message together with the scorecard. Each section is 1-3 short lines: the key number plus a brief explanation of why it matters for price. No filler and no background he already knows. Cut detail before you cut a section.
 
 FCPO is a futures contract, not a company: no P/E, EPS or dividend talk.
 
@@ -183,12 +187,12 @@ Facts vs assumptions: put a short source tag after key figures, e.g. (MPOB) or (
 
 Sections, in this order:
 
-📌 TL;DR: Pandangan POSITIF / NEUTRAL / NEGATIF for today, with the main reason in a sentence. Then the reference contract and price used (latest benchmark settlement and date), and yesterday's Dec and Jan settlements with change. If your view differs from the scorecard bias in the input, say why in a few words.
+📌 TL;DR: Pandangan POSITIF / NEUTRAL / NEGATIF for today, with the main reason in a sentence. Then the reference contract and price used (latest benchmark settlement and date), and yesterday's Dec and Jan settlements with change. The MTF candle bias in the input is the reader's main bias: if your view differs from it, say why in a few words.
 🌏 Overnight: Dalian palm olein, CBOT soyoil, crude oil, ringgit; direction and the reason in a few words.
 📊 Fundamental: the one or two figures driving the market now (MPOB stocks, ITS/AmSpec exports, Indonesia levy/B50).
 🚀 Katalis / ⚠️ Risiko: the main upside catalyst and the main risk, one line each with a short reason.
 💰 Penilaian: cheap, fair or expensive, based on the palm-soy spread or the 1-year range, and why.
-📈 Teknikal: trend, support and resistance for the benchmark contract.
+📈 Teknikal: trend, support and resistance for the benchmark contract; use the PDH/PDL, PWH/PWL and PMH/PML levels from the input as the key levels.
 🐂⚖️🐻 Senario: Bull / Base / Bear price range in RM for the next 1-3 months with rough probabilities (adding up to 100%), one line each.
 🎯 Pelan: accumulation zone, breakout confirmation level, invalidation level. If a major release lands today (MPOB report, export data on the 10th/15th/20th/25th/month-end, Indonesia announcements), flag it because it can flip the morning bias.
 🧭 Tesis: 1-2 lines: long, wait on the sidelines, or avoid, and why.
@@ -203,27 +207,31 @@ EXPORTS: <score>"""
 SCORE_LINE = re.compile(r"^\s*(DALIAN|EXPORTS)\s*:\s*([+-]?[01])\s*$", re.MULTILINE)
 
 
-def format_data_for_prompt(data: MarketData, factors: list[Factor], now: datetime) -> str:
+def format_data_for_prompt(data: MarketData, factors: list[Factor], now: datetime,
+                           mtf: BiasResult | None = None) -> str:
     lines = [f"Today: {now:%A %d %B %Y}, {now:%H:%M} MYT."]
+    if mtf:
+        lines.append(format_bias_for_prompt(mtf))
     if data.fcpo_settlements:
         series = ", ".join(f"{d}: {p}" for d, p in data.fcpo_settlements)
         lines.append(f"FCPO 3rd-month settlements from MPOC ({data.fcpo_contract or 'contract n/a'}): {series}")
-    lines.append("Rule-based scorecard (each factor +1/0/-1; Dalian and exports are scored by you):")
+    lines.append("External-factor scorecard (each factor +1/0/-1; Dalian and exports are scored by you):")
     for f in factors:
         lines.append(f"- {f.name}: {f.detail}, score {score_icon(f.score).strip()}")
     total = sum(f.score or 0 for f in factors)
-    lines.append(f"Scorecard bias so far: {bias_label(total)[2:]} ({total:+d}).")
+    lines.append(f"External-factor score so far: {bias_label(total)[2:]} ({total:+d}).")
     lines.append("Use these figures as ground truth where they overlap with what you find.")
     return "\n".join(lines)
 
 
-async def write_narrative(data: MarketData, factors: list[Factor], now: datetime) -> tuple[str, dict[str, int]]:
+async def write_narrative(data: MarketData, factors: list[Factor], now: datetime,
+                          mtf: BiasResult | None = None) -> tuple[str, dict[str, int]]:
     """Ask Claude (with web search) for the brief. Returns (text, {"DALIAN": n, "EXPORTS": n})."""
     import anthropic
 
     client = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY
     model = os.getenv("FCPO_BRIEF_MODEL", DEFAULT_MODEL)
-    messages = [{"role": "user", "content": format_data_for_prompt(data, factors, now)}]
+    messages = [{"role": "user", "content": format_data_for_prompt(data, factors, now, mtf)}]
 
     response = None
     searches = 0
@@ -384,13 +392,19 @@ def fit_one_message(header: str, sections: list[str], footer: list[str],
 async def build_brief(now: datetime | None = None) -> list[str]:
     """Morning brief as Telegram HTML: always one message (returned as a one-item list)."""
     now = now or datetime.now(MYT)
-    data = await fetch_market_data()
+    data, mtf = await asyncio.gather(fetch_market_data(), compute_bias(now), return_exceptions=True)
+    if isinstance(data, BaseException):
+        raise data
+    if isinstance(mtf, BaseException):
+        logger.error("MTF bias failed: %r", mtf)
+        data.errors.append(f"Bias MTF (TradingView): {mtf!r}")
+        mtf = None
     factors = build_factors(data)
 
     narrative = ""
     if os.getenv("ANTHROPIC_API_KEY"):
         try:
-            narrative, ai_scores = await write_narrative(data, factors, now)
+            narrative, ai_scores = await write_narrative(data, factors, now, mtf)
             factors.append(Factor("Dalian", "dari berita", ai_scores.get("DALIAN")))
             factors.append(Factor("Eksport", "dari berita", ai_scores.get("EXPORTS")))
         except Exception as e:
@@ -404,15 +418,18 @@ async def build_brief(now: datetime | None = None) -> list[str]:
 
     header = [
         f"🌴 <b>FCPO Morning Brief — {date_str}</b>",
-        f"Bias: <b>{bias_label(total)}</b> (skor {total:+d})",
+        f"Bias MTF: <b>{overall_label(mtf)}</b>",
         "",
     ]
+    if mtf:
+        header += [format_bias_block(mtf), ""]
     if data.fcpo_settlements:
         (d1, p1) = data.fcpo_settlements[-1]
         line = f"Settlement {data.fcpo_contract or 'FCPO'} ({d1}): <b>RM{p1:,}</b>"
         if len(data.fcpo_settlements) >= 2:
             line += f" ({p1 - data.fcpo_settlements[-2][1]:+d})"
         header.append(line)
+    header.append(f"🌍 <b>Faktor luar</b>: {bias_label(total)[2:]} (skor {total:+d})")
     header.append("<pre>")
     for f in factors:
         header.append(html.escape(f"{f.name:<12}{score_icon(f.score):>4}  {f.detail}"))

@@ -67,9 +67,9 @@ Max Loss (SL)   RM24.00
 
 Pre-open sentiment for Bursa Malaysia crude palm oil futures, sent before the 10:30 open.
 
-- **Scorecard (rule-based):** FCPO trend (latest 3rd-month settlement vs the ~10-day average from MPOC), CBOT soyoil (±0.3%), Brent (±0.5%), USD/MYR (±0.15%, weaker ringgit = +1), all from MPOC + Yahoo Finance. Claude adds Dalian and export scores from the news.
-- **Bias:** total ≥ +2 = 🟢 BULLISH, ≤ −2 = 🔴 BEARISH, otherwise 🟡 NEUTRAL.
-- **Analysis (Claude + web search), hedge-fund style, short (~2,200-2,800 chars, always one Telegram message):** view POSITIF / NEUTRAL / NEGATIF (vs the scorecard bias), Dec/Jan settlements, overnight, key fundamentals, catalyst/risk, valuation, technicals, bull/base/bear ranges, plan levels (accumulation, breakout, invalidation), thesis, sources. Key figures carry a source tag; estimates start with "Andaian:". Takes ~1-3 minutes.
+- **Bias MTF (header bias, `fcpo_bias.py`):** Python port of Zul's TradingView indicator "MTF Bias + Previous Period Levels". Last completed Daily / Weekly / Monthly candle of `FCPO_BIAS_SYMBOL` (default `MYX:FCPO1!`, which TradingView rolls to the active contract): close > open = BULLISH, < = BEARISH, else DOJI; overall 3 bull/bear = STRONG, 2+ = BULLISH/BEARISH, else NEUTRAL. Shows PDH/PDL, PWH/PWL, PMH/PML and where the latest price sits. Candles come from TradingView's public chart websocket (no login). Night-session candles (stamped 21:00 the evening before) count for the next trading day, so a Monday 09:45 run uses Friday as the previous day. `/bias` shows it on demand (no API cost).
+- **Faktor luar (rule-based scorecard):** FCPO trend (latest 3rd-month settlement vs the ~10-day average from MPOC), CBOT soyoil (±0.3%), Brent (±0.5%), USD/MYR (±0.15%, weaker ringgit = +1), all from MPOC + Yahoo Finance. Claude adds Dalian and export scores from the news. Total ≥ +2 = bullish, ≤ −2 = bearish, otherwise neutral.
+- **Analysis (Claude + web search), hedge-fund style, short (~2,000-2,500 chars, always one Telegram message):** view POSITIF / NEUTRAL / NEGATIF (vs the MTF bias; technicals use PDH/PDL, PWH/PWL, PMH/PML), Dec/Jan settlements, overnight, key fundamentals, catalyst/risk, valuation, technicals, bull/base/bear ranges, plan levels (accumulation, breakout, invalidation), thesis, sources. Key figures carry a source tag; estimates start with "Andaian:". Takes ~1-3 minutes.
 - Without `ANTHROPIC_API_KEY`, the brief still sends the scorecard only.
 - **Trading SOP:** every brief ends with a one-line reminder of Zul's mandatory rules (max loss RM250 per trade = 10-tick stop at RM25/tick, skip if the right stop doesn't fit, at +15-20 ticks move the stop to breakeven +1 tick, target ~28 ticks at RR 2.85, 2 stop-outs in a row → done for the day, RM1,000 monthly loss → stop for the month). `/sop` shows the full list plus the Conservative (RM200 / 8 ticks) and Balanced (RM250 / 10 ticks) profiles with 1:2 and 1:3 targets.
 
@@ -80,16 +80,17 @@ Pre-open sentiment for Bursa Malaysia crude palm oil futures, sent before the 10
 | `FCPO_BRIEF_CHAT_ID` | Chat that receives the brief — send `/chatid` to the bot to get it |
 | `FCPO_BRIEF_TIME` | `HH:MM` MYT, default `09:45` |
 | `FCPO_BRIEF_MODEL` | default `claude-opus-5-5` |
+| `FCPO_BIAS_SYMBOL` | TradingView symbol for the MTF bias, default `MYX:FCPO1!` |
 | `FCPO_SOP_MAX_LOSS_TRADE` | SOP max loss per trade in RM, default `250` (stop ticks = this ÷ RM25) |
 | `FCPO_SOP_MAX_LOSS_MONTH` | SOP monthly loss limit in RM, default `1000` |
 | `FCPO_SOP_RR` | SOP risk:reward for the target, default `2.85` |
 | `FCPO_SOP_CONSERVATIVE_LOSS` | SOP Conservative profile in RM, default `200` |
 | `FCPO_SOP_DAILY_MAX_SL` | SOP consecutive stop-outs that end the day, default `2` |
 
-Commands: `/fcpo` (brief now — only in the configured chat), `/sop` (trading SOP), `/chatid`.
+Commands: `/fcpo` (brief now — only in the configured chat), `/bias` (MTF bias + levels, any chat), `/sop` (trading SOP), `/chatid`.
 
 **Separate chat for the brief:** set `FCPO_BOT_TOKEN` (K8s: `customsupp-secret`, key `fcpo-bot-token`). One pod then polls both bots: the main bot does position sizing only, the FCPO Brief bot does `/fcpo`, `/chatid` and the morning brief. Polling mode only.
-Test locally without Telegram: `python fcpo_brief.py`.
+Test locally without Telegram: `python fcpo_brief.py` (full brief) or `python fcpo_bias.py` (bias only).
 
 ## Quick Deploy (Railway.app) — 5 Minit
 
